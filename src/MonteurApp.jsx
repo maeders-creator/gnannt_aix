@@ -81,6 +81,11 @@ export default function MonteurApp({aufmassWindow=false}) {
   const [detailId, setDetailId] = useState(null)
   const detail = items.find(item => item.id === detailId)
   const openDetail = project => { setDetailId(project.id); window.scrollTo(0, 0) }
+  useEffect(() => {
+    let target='';try{target=sessionStorage.getItem('gnannt_open_project_v1')||''}catch{}
+    const project=items.find(item=>String(item.id)===target)
+    if(project){try{sessionStorage.removeItem('gnannt_open_project_v1')}catch{}setDetailId(project.id);setView('list')}
+  },[items])
   const version = useRef(0)
   const load = useCallback(async () => {
     if (!token || !navigator.onLine) { setLoading(false); return }
@@ -116,7 +121,7 @@ export default function MonteurApp({aufmassWindow=false}) {
         {error && <p className="monteur-error" role="alert">{error}</p>}
         {saved && <div className="monteur-saved" role="status"><Check size={20}/><div><strong>Auftrag eingestellt</strong><span>{saved.projekt} · von {saved.created_by_name}</span></div><button onClick={() => setSaved(null)} aria-label="Bestätigung schließen"><X size={18}/></button></div>}
         {detail ? <ProjectDetail key={detail.id} project={detail} api={api} online={online} onSaved={apply} onClose={() => setDetailId(null)}/> : <>
-          <nav className="monteur-nav" aria-label="Monteur-Bereiche">{[['list', 'To-dos', ListTodo], ['hub', 'Hub', BookOpen], ['dashboard', 'Dashboard', LayoutDashboard], ['calendar', 'Kalender', CalendarDays], ['aufmass', 'Aufmaß', LayoutDashboard], ...(calculatorAllowed ? [['calculator', 'Kalkulator', LayoutDashboard]] : [])].map(([key, label, Icon]) => <button key={key} aria-current={view === key ? 'page' : undefined} onClick={() => {if(key==='aufmass'&&openAufmassWindow({token}))return;if(key==='calculator'&&openCalculatorWindow({token}))return;setView(key);setSaved(null)}}><Icon size={21}/>{label}</button>)}</nav>
+          <nav className="monteur-nav" aria-label="Monteur-Bereiche">{[['list', 'To-dos', ListTodo], ['production', 'Produktion', LayoutDashboard], ['hub', 'Hub', BookOpen], ['dashboard', 'Dashboard', LayoutDashboard], ['calendar', 'Kalender', CalendarDays], ['aufmass', 'Aufmaß', LayoutDashboard], ...(calculatorAllowed ? [['calculator', 'Kalkulator', LayoutDashboard]] : [])].map(([key, label, Icon]) => <button key={key} aria-current={view === key ? 'page' : undefined} onClick={() => {if(key==='production'){window.location.hash='#produktion';return;}if(key==='aufmass'&&openAufmassWindow({token}))return;if(key==='calculator'&&openCalculatorWindow({token}))return;setView(key);setSaved(null)}}><Icon size={21}/>{label}</button>)}</nav>
           {view === 'aufmass' ? null : view === 'calculator' && calculatorAllowed ? <Calculator token={token}/> : view === 'hub' ? <MonteurHub api={api}/> : view === 'dashboard' ? <MonteurDashboard items={items} actor={actor} onOpen={openDetail}/> : view === 'calendar' ? <MonteurCalendar items={items} onOpen={openDetail}/> : <ProjectTodos downloadProject={id=>api('project-download',{id})} items={items} employees={EMPLOYEES} online={online} fixedAuthor={actor.name} personalName={EMPLOYEES.includes(actor.name) ? actor.name : ''} onAdd={() => { setSaved(null); setView('new') }} onEdit={openDetail} onComment={(id, comment) => action('comment', { id, comment })} onComplete={project => action('complete', { id: project.id, previousStatus: project.status })} onReopen={project => action('reopen', { id: project.id })} onUndo={project => action('reopen', { id: project.id })}/>}
         </>}
       </>}
