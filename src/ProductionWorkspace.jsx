@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, CalendarDays, Check, CheckSquare, ClipboardList, Copy, FileText, Monitor, Pause, Play, Plus, RefreshCw, Search, Settings, Upload, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, ArrowLeft, CalendarDays, Check, CheckSquare, ClipboardList, Copy, FileText, LogIn, Monitor, Pause, Play, Plus, RefreshCw, Search, Settings, Upload, X } from 'lucide-react'
 import { PHASE_LABELS, WORKFLOW_PHASES, READINESS_LABELS, berlinToday, dateOnly, isJobUnplanned } from './productionModel.mjs'
+import ProductionScreen from './ProductionScreen.jsx'
 import './productionWorkspace.css'
 
 const WORKFLOWS = { inhouse: 'Eigenfertigung', purchase: 'Zukauf', service: 'Service / Montage' }
@@ -317,8 +318,10 @@ function JobDetail({ row, busy, online, planner, canWrite, onAction, onEdit, onA
   </section>
 }
 
-export default function ProductionWorkspace({ snapshot = {}, client, onRefresh = async () => {}, onOpenScreen, onOpenProject, online = true }) {
-  const [tab, setTab] = useState('jobs')
+export default function ProductionWorkspace({ snapshot = {}, client, onRefresh = async () => {}, onOpenScreen, onOpenProject, onGoPortal, onPlannerLogin, online = true, lastUpdated = null, dataError = '' }) {
+  const [tab, setTab] = useState('overview')
+  const overviewDisplayRef = useRef(null)
+  const [overviewMaxWidth, setOverviewMaxWidth] = useState(null)
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
   const [selectedKey, setSelectedKey] = useState('')
@@ -378,12 +381,35 @@ export default function ProductionWorkspace({ snapshot = {}, client, onRefresh =
   const changePresentation = patch => perform('settings-save', { revision: snapshot.settings?.revision || 0, payload: { ...settingsValues(snapshot.settings), presentation: { ...presentation, ...patch } } }, 'Bildschirmansicht aktualisiert.')
   const openDevices = async () => { setError(''); try { setDevices(await client.call('screen-devices', {})) } catch (err) { setError(err.message || 'Bildschirme konnten nicht geladen werden.') } }
 
-  return <section className="production-workspace" aria-label="Gnannt Fertigung und Bildschirmverwaltung">
+  useLayoutEffect(() => {
+    if (tab !== 'overview' || !overviewDisplayRef.current) return
+    const node = overviewDisplayRef.current
+    const measure = () => {
+      const height = window.visualViewport?.height || window.innerHeight
+      const available = Math.max(100, height - node.getBoundingClientRect().top - 36)
+      setOverviewMaxWidth(Math.floor(available * 16 / 9))
+    }
+    measure()
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    const workspace = node.closest('.production-workspace')
+    for (const element of workspace?.querySelectorAll('.pw-header, .pw-tabs') || []) observer?.observe(element)
+    window.addEventListener('resize', measure)
+    window.visualViewport?.addEventListener('resize', measure)
+    return () => { observer?.disconnect(); window.removeEventListener('resize', measure); window.visualViewport?.removeEventListener('resize', measure) }
+  }, [tab, online, error, notice, dataError])
+
+  return <section className={'production-workspace' + (tab === 'overview' ? ' pw-overview-active' : '')} aria-label="Gnannt Fertigung und Bildschirmverwaltung">
     <datalist id="pw-owners">{owners.map(name => <option key={name} value={name}/>)}</datalist>
-    <header className="pw-header"><div><p>GNANNT · WERKSTATT</p><h2>Fertigung &amp; Produktionscockpit</h2><span>{actor.name ? 'Angemeldet als ' + actor.name : 'Aufträge und Rückmeldungen'} · {online ? 'Verbunden' : 'Offline'}</span></div><div className="pw-header-actions"><button className="pw-button" type="button" disabled={busy || !online} onClick={async () => { setError(''); try { await onRefresh(); setNotice('Ansicht aktualisiert.') } catch (err) { setError(err.message || 'Aktualisierung fehlgeschlagen.') } }}><RefreshCw size={17}/> Aktualisieren</button>{onOpenScreen && <button className="pw-button" type="button" onClick={onOpenScreen}><Monitor size={17}/> Bildschirmansicht</button>}</div></header>
-    <nav className="pw-tabs" aria-label="Produktionsbereiche">{[['jobs', 'Fertigung', ClipboardList], ['issues', 'Offene Punkte', AlertTriangle], ['checklists', 'Checklisten', CheckSquare], ...(planner ? [['slides', 'Bildschirminhalte', Monitor]] : [])].map(([key, label, Icon]) => <button type="button" key={key} aria-pressed={tab === key} className={tab === key ? 'selected' : ''} onClick={() => { setTab(key); setError(''); setNotice('') }}><Icon size={18}/>{label}{key === 'issues' && issues.some(issue => issue.state === 'open') && <span>{issues.filter(issue => issue.state === 'open').length}</span>}</button>)}</nav>
+    <header className="pw-header"><div><p>GNANNT · WERKSTATT</p><h2>Produktion</h2><span>{actor.name ? 'Angemeldet als ' + actor.name : 'Aufträge und Rückmeldungen'} · {online ? 'Verbunden' : 'Offline'}</span></div><div className="pw-header-actions">{onGoPortal && <button className="pw-button" type="button" onClick={onGoPortal}><ArrowLeft size={17}/> Portal</button>}<button className="pw-button" type="button" disabled={busy || !online} onClick={async () => { setError(''); try { await onRefresh(); setNotice('Ansicht aktualisiert.') } catch (err) { setError(err.message || 'Aktualisierung fehlgeschlagen.') } }}><RefreshCw size={17}/> Aktualisieren</button>{onOpenScreen && <button className="pw-button" type="button" onClick={onOpenScreen}><Monitor size={17}/> TV-Ansicht 16:9</button>}{onPlannerLogin && !planner && <button className="pw-button" type="button" onClick={onPlannerLogin}><LogIn size={17}/> Planer anmelden</button>}</div></header>
+    <nav className="pw-tabs" aria-label="Produktionsbereiche">{[['overview', 'Übersicht 16:9', Monitor], ['jobs', 'Aufträge bearbeiten', ClipboardList], ['issues', 'Offene Punkte', AlertTriangle], ['checklists', 'Checklisten', CheckSquare], ...(planner ? [['slides', 'Bildschirminhalte', Monitor]] : [])].map(([key, label, Icon]) => <button type="button" key={key} aria-pressed={tab === key} className={tab === key ? 'selected' : ''} onClick={() => { setTab(key); setError(''); setNotice('') }}><Icon size={18}/>{label}{key === 'issues' && issues.some(issue => issue.state === 'open') && <span>{issues.filter(issue => issue.state === 'open').length}</span>}</button>)}</nav>
     {!online && <p className="pw-offline" role="status">Keine Verbindung. Die zuletzt geladenen Daten bleiben sichtbar. Rückmeldungen können gespeichert werden, sobald die Verbindung wieder besteht.</p>}
     {error && <p className="pw-error" role="alert">{error}</p>}{notice && <p className="pw-success" role="status"><Check size={17}/>{notice}</p>}
+
+    {tab === 'overview' && <section className="pw-overview" aria-label="Produktionsübersicht im Format 16 zu 9">
+      <div className="pw-overview-display" ref={overviewDisplayRef} style={overviewMaxWidth ? { maxWidth: overviewMaxWidth } : undefined}><ProductionScreen snapshot={snapshot} lastUpdated={lastUpdated} online={online} error={dataError} embedded/></div>
+      <div className="pw-overview-caption"><span>Aufträge, Wochenplanung und Informationen wechseln automatisch.</span><span>Rückmeldungen und Planung unter „Aufträge bearbeiten“.</span></div>
+      <details className="pw-screen-help"><summary>Werkstattbildschirm in 16:9 einrichten</summary><p>Die TV-Ansicht auf dem Gerät öffnen, das den Fernseher ansteuert, und dort den Vollbildmodus aktivieren. Am Tablet bleibt die Produktion zum Bearbeiten geöffnet.</p><p>Bei einfacher Bildschirmspiegelung zeigt der Fernseher dieselbe Ansicht wie das Tablet. Für eine unabhängige Anzeige braucht der Fernseher einen eigenen Browser oder einen vom Tablet unterstützten erweiterten Bildschirm.</p>{planner && <button className="pw-button" type="button" onClick={() => setTab('slides')}><Monitor size={17}/> Bildschirm verbinden und Inhalte verwalten</button>}</details>
+    </section>}
 
     {tab === 'jobs' && <>
       {jobEditor && <JobEditor key={jobEditor.value?.id || 'new:' + jobEditor.project.id} value={jobEditor.value} project={jobEditor.project} owners={owners} busy={busy || !online} onClose={() => setJobEditor(null)} onSave={input => perform('job-save', input, 'Fertigungsplanung gespeichert.', result => { setSelectedKey(result?.id || input.id); setJobEditor(null) })}/>}
@@ -414,7 +440,7 @@ export default function ProductionWorkspace({ snapshot = {}, client, onRefresh =
     })}</div>{!checklistSlides.length && <div className="pw-empty"><CheckSquare size={30}/><h3>Keine aktive Checkliste für heute</h3><p>{planner ? 'Unter Bildschirminhalte eine Checkliste anlegen, Kontrollpunkte eintragen und den gültigen Zeitraum festlegen.' : 'Aktivierte Checklisten mit passendem Gültigkeitszeitraum erscheinen hier.'}</p>{planner && <button type="button" className="pw-button" onClick={() => { setTab('slides'); setSlideEditor({ type: 'checklist', enabled: false, items: [] }) }}>Checkliste vorbereiten</button>}</div>}</>}
 
     {tab === 'slides' && planner && <>
-      <div className="pw-section-toolbar"><div><h3>Informationen für die Werkstatt</h3><p>Infoseiten wechseln automatisch. Die Auftragsübersicht bleibt unabhängig von der Tablet-Bedienung sichtbar.</p></div><div className="pw-header-actions"><button className="pw-button" type="button" disabled={busy || !online} onClick={() => setSettingsEditor(!settingsEditor)}><Settings size={17}/> Bildschirm einstellen</button><button className="pw-button pw-primary" type="button" disabled={busy || !online} onClick={() => setSlideEditor({ enabled: false })}><Plus size={17}/> Infoseite anlegen</button></div></div>
+      <div className="pw-section-toolbar"><div><h3>Informationen für die Werkstatt</h3><p>Infoseiten wechseln automatisch. Auf einem separat verbundenen Werkstattbildschirm bleibt die Anzeige während der Tablet-Bedienung sichtbar.</p></div><div className="pw-header-actions"><button className="pw-button" type="button" disabled={busy || !online} onClick={() => setSettingsEditor(!settingsEditor)}><Settings size={17}/> Bildschirm einstellen</button><button className="pw-button pw-primary" type="button" disabled={busy || !online} onClick={() => setSlideEditor({ enabled: false })}><Plus size={17}/> Infoseite anlegen</button></div></div>
       {settingsEditor && <SettingsEditor settings={snapshot.settings} slides={slides} busy={busy || !online} onClose={() => setSettingsEditor(false)} onSave={input => perform('settings-save', input, 'Bildschirmeinstellungen gespeichert.', () => setSettingsEditor(false))}/>}
       {slideEditor && <SlideEditor key={slideEditor.id || 'new-slide:' + (slideEditor.type || 'text')} value={slideEditor} client={client} busy={busy || !online} onClose={() => setSlideEditor(null)} onSave={input => perform('slide-save', input, 'Infoseite gespeichert.', () => setSlideEditor(null))}/>}
       <div className="pw-presentation-bar"><div><strong>{presentation.mode === 'full' ? 'Große Informationspräsentation' : 'Cockpit mit Infobereich'}</strong><span>{presentation.paused ? 'Rotation angehalten' : 'Rotation läuft'}</span></div><button className="pw-button" type="button" disabled={busy || !online} onClick={() => changePresentation({ paused: !presentation.paused })}>{presentation.paused ? <Play size={17}/> : <Pause size={17}/>} {presentation.paused ? 'Rotation starten' : 'Rotation anhalten'}</button></div>

@@ -80,6 +80,19 @@ test('slide validity follows Berlin midnight and month rollover with inclusive e
   const slides=[{id:'expired',enabled:true,valid_until:'2026-12-31'}, {id:'january',enabled:true,valid_from:'2027-01-01',valid_until:'2027-01-01',months:[1]}, {id:'december',enabled:true,months:[12]}, {id:'draft',enabled:false}]
   assert.deepEqual(activeSlides(slides,instant).map(slide=>slide.id),['january'])
 })
+test('a twelve-week screen horizon includes January and February without changing the tablet default', () => {
+  const project = { id: 20, projekt: 'Montage im Februar', status: 'MONTAGE' }
+  const job = { id: 'february', project_id: 20, workflow_type: 'service', phase: 'installation', work_state: 'waiting', assembly_start: '2027-02-08', assembly_end: '2027-02-12' }
+  const snapshot = { projects: [project], jobs: [job] }
+  assert.equal(getProductionWeeks(snapshot, now).length, 4)
+  const weeks = getProductionWeeks(snapshot, now, 12)
+  assert.deepEqual(weeks.map(week => [week.year, week.number]), [[2026, 50], [2026, 51], [2026, 52], [2026, 53], [2027, 1], [2027, 2], [2027, 3], [2027, 4], [2027, 5], [2027, 6], [2027, 7], [2027, 8]])
+  assert.equal(weeks[9].items[0].projectId, project.id)
+  assert.equal(weeks[9].items[0].date, '2027-02-08')
+  assert.equal(weeks[9].items[0].endDate, '2027-02-12')
+  assert.equal(getProductionWeeks(snapshot, now, 1000).length, 12)
+  assert.equal(getProductionWeeks(snapshot, now, NaN).length, 4)
+})
 test('read-only screen requests never carry a planner or employee credential', async () => {
   let headers
   const client=createProductionClient({plannerSession:'planner-secret',staffToken:'staff-secret',screenToken:'screen-secret',fetcher:async(url,request)=>{headers=request.headers;return new Response(JSON.stringify({data:{actor:{role:'screen'}}}))}})

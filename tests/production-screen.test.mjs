@@ -143,3 +143,109 @@ test('one lengthy instruction receives several readable pages without losing its
   assert.ok(fragments.every(item => item.id === 'same-check' && item.owner === 'Zuständige Person'))
   assert.ok(pages.every(page => page.items.length === 1))
 })
+
+test('tablet embeds the same 16:9 canvas without display controls or losing nonurgent issues', async t => {
+  environment()
+  window.innerWidth = 1024
+  window.innerHeight = 768
+  const snapshot = baseSnapshot()
+  snapshot.issues = [{ id: 'info', project_id: 1, title: 'Ausführung mit dem Kunden abstimmen', state: 'open', severity: 'info', owner: 'Testperson' }]
+  let view
+  t.after(async () => { if (view) await act(async () => view.unmount()) })
+  await act(async () => { view = Renderer.create(React.createElement(Screen, { snapshot, lastUpdated: new Date(), embedded: true, onRefresh() {}, onExit() {} })) })
+  const frame = view.root.findByProps({ className: 'production-screen-frame production-screen-frame--embedded' })
+  assert.equal(frame.props.style['--pc-scale'], 1024 / 1920)
+  assert.match(text(view.root), /Ausführung mit dem Kunden abstimmen/)
+  assert.match(text(view.root), /Offene Punkte/)
+  assert.match(text(view.root), /12 Wochen Vorschau/)
+  assert.equal(view.root.findAllByType('button').length, 0)
+})
+
+test('unattended screen rotates all twelve weeks while keeping the most critical issue visible', async t => {
+  environment()
+  const oldInterval = globalThis.setInterval
+  const oldClear = globalThis.clearInterval
+  const timers = new Map()
+  let nextTimer = 1
+  globalThis.setInterval = (callback, delay) => { const id = nextTimer++; timers.set(id, { callback, delay }); return id }
+  globalThis.clearInterval = id => timers.delete(id)
+  const snapshot = baseSnapshot()
+  snapshot.issues = [
+    { id: 'critical', title: 'Fertigung gesperrt', severity: 'blocked', state: 'open' },
+    ...Array.from({ length: 5 }, (_, i) => ({ id: `routine-${i}`, title: `Rückfrage ${i}`, severity: 'info', state: 'open' }))
+  ]
+  let view
+  t.after(async () => {
+    if (view) await act(async () => view.unmount())
+    globalThis.setInterval = oldInterval
+    globalThis.clearInterval = oldClear
+  })
+  await act(async () => { view = Renderer.create(React.createElement(Screen, { snapshot, lastUpdated: new Date() })) })
+  assert.match(text(view.root), /Ansicht 1 \/ 3/)
+  const rotateWeeks = [...timers.values()].find(timer => timer.delay === 32000).callback
+  const rotateIssues = [...timers.values()].find(timer => timer.delay === 20000).callback
+  await act(async () => { rotateWeeks(); rotateIssues() })
+  assert.match(text(view.root), /Ansicht 2 \/ 3/)
+  assert.match(text(view.root), /Fertigung gesperrt/)
+  assert.match(text(view.root), /Rückfrage 3/)
+  await act(async () => rotateWeeks())
+  assert.match(text(view.root), /Ansicht 3 \/ 3/)
+  await act(async () => rotateWeeks())
+  assert.match(text(view.root), /Ansicht 1 \/ 3/)
+})
+
+test('compact information pages preserve every paragraph and checklist fragment', () => {
+  const body = Array.from({ length: 65 }, (_, i) => `Absatz${i}`).join(' ')
+  const title = Array.from({ length: 30 }, (_, i) => `Prüfpunkt${i}`).join(' ')
+  const detail = Array.from({ length: 40 }, (_, i) => `Hinweis${i}`).join(' ')
+  const pages = presentationPages([{ id: 'compact', type: 'checklist', body, items: [{ id: 'same-check', text: title, detail }] }], true)
+  assert.equal(pages.map(page => page.body).filter(Boolean).join(' '), body)
+  assert.equal(pages.flatMap(page => page.items).map(item => item.text).filter(Boolean).join(' '), title)
+  assert.equal(pages.flatMap(page => page.items).map(item => item.detail).filter(Boolean).join(' '), detail)
+  assert.ok(pages.every(page => page.body.length <= 170 && page.items.length <= 2))
+})
+
+test('busy weeks display every order and holiday page before the next four-week window', async t => {
+  environment()
+  const oldInterval = globalThis.setInterval
+  const oldClear = globalThis.clearInterval
+  const timers = new Map()
+  let nextTimer = 1
+  globalThis.setInterval = (callback, delay) => { const id = nextTimer++; timers.set(id, { callback, delay }); return id }
+  globalThis.clearInterval = id => timers.delete(id)
+  const day = berlinToday()
+  const snapshot = {
+    ...baseSnapshot(),
+    projects: Array.from({ length: 6 }, (_, index) => ({ id: index + 10, projekt: `Wochenauftrag ${index + 1}`, status: 'MONTAGE', termin: day })),
+    settings: { presentation: { mode: 'split', paused: true }, holidays: [
+      { start: day, end: day, label: 'Wochenhinweis Alpha' },
+      { start: day, end: day, label: 'Wochenhinweis Beta' }
+    ] }
+  }
+  let view
+  t.after(async () => {
+    if (view) await act(async () => view.unmount())
+    globalThis.setInterval = oldInterval
+    globalThis.clearInterval = oldClear
+  })
+  await act(async () => { view = Renderer.create(React.createElement(Screen, { snapshot, lastUpdated: new Date() })) })
+  const rotateWeeks = [...timers.values()].find(timer => timer.delay === 32000).callback
+  const planning = () => text(view.root.findByProps({ className: 'pc-planning' }))
+  const seen = []
+  for (let page = 1; page <= 4; page++) {
+    const contents = planning()
+    assert.match(contents, /Ansicht 1 \/ 3/)
+    assert.match(contents, new RegExp(`Seite ${page} / 4`))
+    seen.push(contents)
+    await act(async () => rotateWeeks())
+  }
+  const allDisplayed = seen.join(' ')
+  for (let index = 1; index <= 6; index++) assert.match(allDisplayed, new RegExp(`Wochenauftrag ${index}`))
+  assert.match(allDisplayed, /Wochenhinweis Alpha/)
+  assert.match(allDisplayed, /Wochenhinweis Beta/)
+  assert.match(planning(), /Ansicht 2 \/ 3/)
+  await act(async () => rotateWeeks())
+  assert.match(planning(), /Ansicht 3 \/ 3/)
+  await act(async () => rotateWeeks())
+  assert.match(planning(), /Ansicht 1 \/ 3.*Seite 1 \/ 4/)
+})

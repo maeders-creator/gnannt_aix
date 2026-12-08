@@ -88,12 +88,14 @@ export function activeSlides(slides, now = new Date()) {
   return array(slides).filter(slide => slide.enabled && (!slide.valid_from || slide.valid_from <= today) && (!slide.valid_until || slide.valid_until >= today) && (!array(slide.months).length || slide.months.map(Number).includes(month)))
     .sort((a, b) => (a.position || 0) - (b.position || 0) || String(a.id).localeCompare(String(b.id)))
 }
-export function getProductionWeeks(snapshot = {}, now = new Date()) {
+export function getProductionWeeks(snapshot = {}, now = new Date(), count = 4) {
   const today = berlinToday(now)
   const day = new Date(today + 'T12:00:00Z')
   const monday = addDays(today, -((day.getUTCDay() + 6) % 7))
   const rows = getProductionRows(snapshot, now)
-  return Array.from({ length: 4 }, (_, index) => {
+  const requested = Number(count)
+  const length = Number.isFinite(requested) ? Math.min(12, Math.max(1, Math.floor(requested))) : 4
+  return Array.from({ length }, (_, index) => {
     const start = addDays(monday, index * 7), end = addDays(start, 6)
     const thursday = new Date(addDays(start, 3) + 'T12:00:00Z')
     const first = new Date(Date.UTC(thursday.getUTCFullYear(), 0, 1, 12))

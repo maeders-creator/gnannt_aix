@@ -27,15 +27,38 @@ const click = async node => { assert.ok(node, 'Control exists'); await act(async
 const enter = async (node, value) => act(async () => node.props.onChange({ target: { value } }))
 const submit = async node => act(async () => node.props.onSubmit({ preventDefault() {} }))
 function environment() {
-  globalThis.document = { activeElement: null }
+  globalThis.window = { innerWidth: 1920, innerHeight: 1080, addEventListener() {}, removeEventListener() {} }
+  globalThis.document = { activeElement: null, hidden: false, addEventListener() {}, removeEventListener() {}, documentElement: {} }
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async () => {} }, onLine: true } })
 }
 async function render(snapshot, client, extra = {}) {
   environment()
+  const { overview = false, ...props } = extra
   let view
-  await act(async () => { view = Renderer.create(React.createElement(Workspace, { snapshot, client, onRefresh: async () => {}, online: true, ...extra })) })
+  await act(async () => { view = Renderer.create(React.createElement(Workspace, { snapshot, client, onRefresh: async () => {}, online: true, ...props })) })
+  if (!overview) await click(button(view.root, 'Aufträge bearbeiten'))
   return view
 }
+
+test('production opens with the 16:9 overview, preserves data freshness, and keeps editing one tap away', async () => {
+  let screenOpens = 0
+  const view = await render(base, { call: async () => { throw new Error('Viewing must not write data') } }, { overview: true, lastUpdated: new Date(), dataError: 'Aktualisierung fehlgeschlagen', onOpenScreen: () => { screenOpens++ } })
+  const root = view.root
+  assert.equal(button(root, 'Übersicht 16:9').props['aria-pressed'], true)
+  assert.ok(root.findByProps({ className: 'pw-overview-display' }))
+  assert.match(text(root), /Testauftrag/)
+  assert.match(text(root), /Aktualisierung fehlgeschlagen/)
+  assert.match(text(root), /Datenstand:/)
+  assert.equal(button(root, 'Arbeit starten'), undefined)
+  await click(button(root, 'TV-Ansicht 16:9'))
+  assert.equal(screenOpens, 1)
+  await click(button(root, 'Aufträge bearbeiten'))
+  assert.ok(button(root, 'Arbeit starten'))
+  assert.equal(root.findAllByProps({ className: 'pw-overview-display' }).length, 0)
+  await click(button(root, 'Übersicht 16:9'))
+  assert.ok(root.findByProps({ className: 'pw-overview-display' }))
+  await act(async () => view.unmount())
+})
 
 test('completed projects stay visible only while a production lot or issue remains open', async () => {
   const completedProject = { ...project, status: 'ERLEDIGT' }

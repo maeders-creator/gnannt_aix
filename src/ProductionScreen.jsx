@@ -7,6 +7,9 @@ const WORK_STATES = { waiting: 'Wartet', working: 'Läuft', paused: 'Unterbroche
 const WORKFLOW_LABELS = { inhouse: 'Eigenfertigung', purchase: 'Zukauf', service: 'Service / Montage' }
 const WEEK_TYPES = { production: 'Fertigung', delivery: 'Lieferung', assembly: 'Montage', legacy: 'Bestandstermin' }
 const ROW_PAGE_SECONDS = 24
+const WEEK_WINDOW_SECONDS = 32
+const SCREEN_WIDTH = 1920
+const SCREEN_HEIGHT = 1080
 
 function safeDate(value) {
   if (!value) return null
@@ -40,13 +43,20 @@ function issueDeadline(value, today) {
   return `${day === today ? 'Heute' : dayLabel(date)} · ${timeLabel(date)}`
 }
 
-function useScreenSize() {
-  const read = () => typeof window === 'undefined' ? { width: 1920, height: 1080 } : { width: window.innerWidth, height: window.innerHeight }
+function useScreenSize(frameRef) {
+  const read = () => {
+    const node = frameRef.current
+    if (node?.clientWidth && node?.clientHeight) return { width: node.clientWidth, height: node.clientHeight }
+    return typeof window === 'undefined' ? { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } : { width: window.innerWidth, height: window.innerHeight }
+  }
   const [size, setSize] = useState(read)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const changed = () => setSize(read())
+    changed()
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(changed) : null
+    if (frameRef.current) observer?.observe(frameRef.current)
     window.addEventListener('resize', changed)
-    return () => window.removeEventListener('resize', changed)
+    return () => { observer?.disconnect(); window.removeEventListener('resize', changed) }
   }, [])
   return size
 }
@@ -83,27 +93,27 @@ function textParts(value, limit = 340) {
 
 // Every paragraph and checklist item receives a page; long content is never
 // silently clipped or presented in workshop-unreadable miniature text.
-export function presentationPages(slides) {
+export function presentationPages(slides, compact = false) {
   return slides.flatMap(slide => {
     const type = slide.type || 'text'
     if (type === 'image' || type === 'pdf') return [{ key: `${slide.id}:media`, slide, body: '', items: [], part: 1, parts: 1 }]
     const items = Array.isArray(slide.items) ? slide.items : []
-    const paragraphs = textParts(slide.body)
+    const paragraphs = textParts(slide.body, compact ? 170 : 340)
     const groups = []
     if (items.length) {
       // Short introductions share the first page. Longer body text gets its own
       // pages, followed by item pages, so it remains legible from a distance.
-      const shortIntro = paragraphs.length === 1 && paragraphs[0].length <= 120 ? paragraphs[0] : ''
+      const shortIntro = paragraphs.length === 1 && paragraphs[0].length <= (compact ? 50 : 120) ? paragraphs[0] : ''
       if (!shortIntro) paragraphs.forEach(body => groups.push({ body, items: [] }))
       // The editor permits detailed instructions. Give those more space than
       // short role names, and split a single long point into readable parts.
       const fragments = items.flatMap(item => {
-        const titles = textParts(item.text || item.title || 'Kontrollpunkt', 180)
-        const details = textParts(item.detail, 210)
+        const titles = textParts(item.text || item.title || 'Kontrollpunkt', compact ? 120 : 180)
+        const details = textParts(item.detail, compact ? 140 : 210)
         const parts = titles.map(text => ({ ...item, text, detail: '' }))
         for (const detail of details) {
           const last = parts[parts.length - 1]
-          if (last && !last.detail && last.text.length + detail.length <= 230) last.detail = detail
+          if (last && !last.detail && last.text.length + detail.length <= (compact ? 165 : 230)) last.detail = detail
           else parts.push({ ...item, text: '', context: titles[0].length > 70 ? titles[0].slice(0, 67).trimEnd() + '…' : titles[0], detail })
         }
         return parts.map((part, index) => ({ ...part, continuation: index > 0 }))
@@ -113,7 +123,7 @@ export function presentationPages(slides) {
       const flush = () => { if (group.items.length) groups.push(group); group = { body: '', items: [] }; used = 0 }
       for (const item of fragments) {
         const cost = Math.max(75, String(item.text || item.context || '').length + String(item.detail || '').length * 0.8 + String(item.owner || '').length + 38)
-        if (group.items.length && (group.items.length >= 4 || used + cost > 310 || group.items.some(previous => previous.id === item.id))) flush()
+        if (group.items.length && (group.items.length >= (compact ? 2 : 4) || used + cost > (compact ? 190 : 310) || group.items.some(previous => previous.id === item.id))) flush()
         group.items.push(item)
         used += cost
       }
@@ -190,7 +200,7 @@ function InfoPresentation({ pages, presentation, runs, today }) {
     <div className="pc-info-top"><span>Aktuelle Informationen</span><strong>{pages.length ? `${index + 1} / ${pages.length}` : '—'}</strong></div>
     {!page ? <div className="pc-info-empty"><ShieldCheck aria-hidden="true" /><h2>Noch keine aktuellen Informationen</h2><p>Infoseiten und Checklisten können am Tablet unter „Bildschirminhalte“ gepflegt werden.</p></div> : <div className="pc-slide" key={page.key}>
       <div className="pc-slide-caption">{typeLabel}{page.parts > 1 && <span>Teil {page.part} / {page.parts}</span>}</div>
-      <h2>{slide.title || 'Information'}</h2>
+      <h2 title={slide.title}>{slide.title || 'Information'}</h2>
       {(slide.type === 'image' || slide.type === 'pdf') ? <InfoMedia slide={slide} /> : <>
         {page.body && <p className="pc-slide-body">{page.body}</p>}
         {page.items.length > 0 && <ul className={`pc-slide-items ${slide.type === 'roles' ? 'pc-slide-items--roles' : ''}`}>{page.items.map((item, index) => {
@@ -222,60 +232,75 @@ function OrderRow({ row }) {
   const dateLabel = showAssembly ? (assemblyRange ? 'Montagefenster' : 'Montage') : row.plannedEnd ? 'Werkstatt fertig' : row.deliveryDate ? 'Lieferung' : row.legacyDate ? 'Bestandstermin' : 'Noch ungeplant'
 
   return <div className={`pc-order pc-order--${row.urgency || 'unknown'}`}>
-    <div className="pc-order-name"><strong>{row.title || 'Auftrag ohne Bezeichnung'}</strong>{row.subtitle && <span>{row.subtitle}</span>}<small>{[WORKFLOW_LABELS[row.workflowType], row.owner || 'Verantwortung offen'].filter(Boolean).join(' · ')}</small>{row.project?.status === 'ERLEDIGT' && <small className="pc-order-reopened">Auftrag abgeschlossen · Fertigung / Punkt noch offen</small>}</div>
+    <div className="pc-order-name"><strong title={row.title}>{row.title || 'Auftrag ohne Bezeichnung'}</strong>{row.subtitle && <span title={row.subtitle}>{row.subtitle}</span>}<small>{[WORKFLOW_LABELS[row.workflowType], row.owner || 'Verantwortung offen'].filter(Boolean).join(' · ')}</small>{row.project?.status === 'ERLEDIGT' && <small className="pc-order-reopened">Auftrag abgeschlossen · Fertigung / Punkt noch offen</small>}</div>
     <div className="pc-order-progress"><span className={`pc-phase pc-phase--${row.urgency === 'blocked' ? 'blocked' : row.workState || 'waiting'}`}>{row.phaseLabel || 'Arbeitsschritt offen'}</span><span className="pc-order-state">{row.urgency === 'blocked' ? 'Blockiert' : WORK_STATES[row.workState] || 'Status offen'}{quantityKnown ? ` · ${completedKnown ? completed : '—'} / ${quantity}` : ''}</span><small>{firstIssue?.title || row.readinessLabel || 'Freigaben noch nicht geprüft'}</small></div>
     <div className="pc-order-date"><strong>{date}</strong><span>{dateLabel}</span>{row.urgency === 'overdue' ? <b>Überfällig</b> : row.urgency === 'risk' || row.urgency === 'blocked' ? <b>Klärung nötig</b> : null}</div>
   </div>
 }
 
 function WeekCard({ week, page, today }) {
-  const items = week.items || []
-  const pages = Math.ceil(items.length / 3)
-  const entries = items.slice((page % Math.max(1, pages)) * 3, (page % Math.max(1, pages)) * 3 + 3)
+  const items = [...(week.holidays || []).map(holiday => ({ ...holiday, kind: 'holiday' })), ...(week.items || [])]
+  const pages = Math.ceil(items.length / 2)
+  const entries = items.slice((page % Math.max(1, pages)) * 2, (page % Math.max(1, pages)) * 2 + 2)
   return <section className={`pc-week ${week.start <= today && week.end >= today ? 'is-current' : ''}`} aria-label={`Kalenderwoche ${week.number}`}>
-    <div className="pc-week-head"><strong>KW {week.number}</strong><span>{dayLabel(week.start)}–{dayLabel(week.end)}</span></div>
-    {(week.holidays || []).map((holiday, index) => <div className="pc-week-holiday" key={holiday.id || `${holiday.start}:${index}`}><span>{holiday.label || 'Betriebsruhe'}</span>{holiday.start && <small>{dayLabel(holiday.start)}{holiday.start?.includes('T') ? ` · ${timeLabel(holiday.start)}` : ''} – {dayLabel(holiday.end || holiday.start)}</small>}</div>)}
+    <div className="pc-week-head"><strong>KW {week.number} <small>{week.year}</small></strong><span>{dayLabel(week.start)}–{dayLabel(week.end)}</span></div>
     <ul className="pc-week-items">{entries.map((item, index) => {
+      if (item.kind === 'holiday') return <li className="pc-week-holiday" key={item.id || `holiday:${item.start}:${index}`}><strong title={item.label}>{item.label || 'Betriebsruhe'}</strong><span>{dayLabel(item.start)}{item.start?.includes('T') ? ` · ${timeLabel(item.start)}` : ''}{item.end && item.end !== item.start ? ` – ${dayLabel(item.end)}` : ''}</span></li>
       const start = item.date < week.start ? week.start : item.date
       const end = (item.endDate || item.date) > week.end ? week.end : (item.endDate || item.date)
-      return <li key={`${item.id}:${item.type}:${index}`} className={`pc-week-item--${item.urgency || 'normal'}`}><span>{WEEK_TYPES[item.type] || 'Geplant'} · {dayLabel(start)}{end && end !== start ? `–${dayLabel(end)}` : ''}</span><strong>{item.title || 'Auftrag'}</strong></li>
+      return <li key={`${item.id}:${item.type}:${index}`} className={`pc-week-item--${item.urgency || 'normal'}`}><span>{WEEK_TYPES[item.type] || 'Geplant'} · {dayRangeLabel(start, end)}</span><strong title={item.title}>{item.title || 'Auftrag'}</strong></li>
     })}</ul>
     {!items.length && <p className="pc-week-empty">Keine Termine eingeplant</p>}
     {pages > 1 && <small className="pc-week-more">{items.length} Einträge · Seite {(page % pages) + 1} / {pages}</small>}
   </section>
 }
 
-export default function ProductionScreen({ snapshot = {}, lastUpdated = null, online = true, error = '', onExit, onRefresh }) {
+export default function ProductionScreen({ snapshot = {}, lastUpdated = null, online = true, error = '', onExit, onRefresh, embedded = false }) {
   const [now, setNow] = useState(() => new Date())
   const [screenNotice, setScreenNotice] = useState('')
   const [listHeight, setListHeight] = useState(null)
+  const frameRef = useRef(null)
   const orderListRef = useRef(null)
-  const size = useScreenSize()
+  const size = useScreenSize(frameRef)
+  const scale = Math.min(size.width / SCREEN_WIDTH, size.height / SCREEN_HEIGHT)
   const today = berlinToday(now)
   const rows = useMemo(() => getProductionRows(snapshot, now), [snapshot, today])
-  const weeks = useMemo(() => getProductionWeeks(snapshot, now), [snapshot, today])
+  const allWeeks = useMemo(() => getProductionWeeks(snapshot, now, 12), [snapshot, today])
   const slides = useMemo(() => activeSlides(snapshot.slides || [], now), [snapshot.slides, today])
-  const pages = useMemo(() => presentationPages(slides), [slides])
   const presentation = snapshot.settings?.presentation || {}
   const fullPresentation = presentation.mode === 'full'
-  const preferredLimit = size.height >= 1000 ? 5 : size.height >= 800 ? 4 : 3
-  const landscape = size.width > 1100 && size.width / size.height > 4 / 3
-  const rowLimit = landscape && listHeight ? Math.min(preferredLimit, Math.max(1, Math.floor(listHeight / (size.width >= 1600 ? 122 : 100)))) : preferredLimit
+  const pages = useMemo(() => presentationPages(slides, !fullPresentation), [slides, fullPresentation])
+  const rowLimit = listHeight ? Math.min(4, Math.max(1, Math.floor(listHeight / 142))) : 3
   const rowPages = Math.ceil(rows.length / rowLimit)
   const orderPage = usePage(rowPages, ROW_PAGE_SECONDS, !fullPresentation)
   const visibleRows = rows.slice(orderPage * rowLimit, orderPage * rowLimit + rowLimit)
-  const weekPageCount = Math.max(1, ...weeks.map(week => Math.ceil((week.items || []).length / 3)))
-  const weekPage = usePage(weekPageCount, ROW_PAGE_SECONDS, !fullPresentation)
+  // Finish every entry page in a four-week window before advancing. Independent
+  // window and entry timers can otherwise skip pages in a busy week indefinitely.
+  const weekViews = useMemo(() => Array.from({ length: Math.ceil(allWeeks.length / 4) }, (_, window) => {
+    const windowWeeks = allWeeks.slice(window * 4, window * 4 + 4)
+    const count = Math.max(1, ...windowWeeks.map(week => Math.ceil(((week.items || []).length + (week.holidays || []).length) / 2)))
+    return Array.from({ length: count }, (_, page) => ({ window, page, count }))
+  }).flat(), [allWeeks])
+  const weekViewIndex = usePage(weekViews.length, WEEK_WINDOW_SECONDS, !fullPresentation)
+  const weekView = weekViews[weekViewIndex] || { window: 0, page: 0, count: 1 }
+  const weekWindow = weekView.window
+  const weeks = allWeeks.slice(weekWindow * 4, weekWindow * 4 + 4)
+  const weekPage = weekView.page
   const projectsById = useMemo(() => new Map((snapshot.projects || []).map(project => [String(project.id), project])), [snapshot.projects])
   const openIssues = useMemo(() => (snapshot.issues || []).filter(issue => issue.state !== 'resolved'), [snapshot.issues])
   const urgent = useMemo(() => openIssues.filter(issue => issue.severity === 'blocked' || issue.severity === 'risk' || (issue.due_at && safeDate(issue.due_at)?.getTime() < now.getTime())).sort((a, b) => {
     const priority = { blocked: 0, risk: 1, info: 2 }
     return (priority[a.severity] ?? 2) - (priority[b.severity] ?? 2) || String(a.due_at || '9999').localeCompare(String(b.due_at || '9999'))
   }), [openIssues, now])
-  const alertPages = Math.max(1, Math.ceil(Math.max(0, urgent.length - 1) / 2))
+  const remainingIssues = openIssues.filter(issue => issue.id !== urgent[0]?.id).sort((a, b) => {
+    const priority = { blocked: 0, risk: 1, info: 2 }
+    return (priority[a.severity] ?? 2) - (priority[b.severity] ?? 2) || String(a.due_at || '9999').localeCompare(String(b.due_at || '9999'))
+  })
+  const alertSlots = urgent.length ? 2 : 3
+  const alertPages = Math.max(1, Math.ceil(remainingIssues.length / alertSlots))
   const alertPage = usePage(alertPages, 20)
   // The most critical issue remains pinned. Additional issues rotate alongside it.
-  const visibleIssues = urgent.length ? [urgent[0], ...urgent.slice(1 + alertPage * 2, 3 + alertPage * 2)] : []
+  const visibleIssues = [...(urgent.length ? [urgent[0]] : []), ...remainingIssues.slice(alertPage * alertSlots, (alertPage + 1) * alertSlots)]
   const activeProjectCount = new Set(rows.map(row => String(row.project?.id || row.job?.project_id || row.id))).size
   const runningCount = rows.filter(row => row.workState === 'working').length
   const unplannedCount = rows.filter(row => row.unplanned).length
@@ -288,14 +313,14 @@ export default function ProductionScreen({ snapshot = {}, lastUpdated = null, on
   useEffect(() => { const timer = setInterval(() => setNow(new Date()), 15000); return () => clearInterval(timer) }, [])
   useLayoutEffect(() => {
     const node = orderListRef.current
-    if (!node || fullPresentation || !landscape) return
-    const measure = () => { const height = node.getBoundingClientRect().height; if (height > 0) setListHeight(height) }
+    if (!node || fullPresentation) return
+    const measure = () => { const height = node.clientHeight; if (height > 0) setListHeight(height) }
     measure()
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
     observer?.observe(node)
     window.addEventListener('resize', measure)
     return () => { observer?.disconnect(); window.removeEventListener('resize', measure) }
-  }, [fullPresentation, landscape])
+  }, [fullPresentation])
 
   async function fullscreen() {
     setScreenNotice('')
@@ -306,26 +331,27 @@ export default function ProductionScreen({ snapshot = {}, lastUpdated = null, on
     } catch { setScreenNotice('Vollbild über den Browser aktivieren.') }
   }
 
-  return <main className={`production-cockpit ${fullPresentation ? 'pc-presentation-full' : ''}`} aria-label="Gnannt Produktionscockpit">
+  return <div ref={frameRef} className={`production-screen-frame ${embedded ? 'production-screen-frame--embedded' : ''}`} style={{ '--pc-scale': scale }}><main className={`production-cockpit ${fullPresentation ? 'pc-presentation-full' : ''}`} aria-label="Gnannt Produktionscockpit">
     <header className="pc-header">
       <div className="pc-brand"><img src="/gnannt-logo.png" alt="Gnannt" /><div><p>Produktion &amp; Werkstatt</p><h1>Produktionscockpit</h1></div></div>
-      <div className="pc-header-right"><div className="pc-clock"><span>{dateText}</span><strong>{timeLabel(now)}</strong></div><div className="pc-maintenance">{onRefresh && <button type="button" onClick={onRefresh} aria-label="Produktionsdaten neu laden" title="Neu laden"><RefreshCw aria-hidden="true" /></button>}<button type="button" onClick={fullscreen} aria-label="Vollbild umschalten" title="Vollbild"><Maximize aria-hidden="true" /></button>{onExit && <button type="button" onClick={onExit} aria-label="Bildschirmansicht verlassen" title="Zurück"><ArrowLeft aria-hidden="true" /></button>}</div></div>
+      <div className="pc-header-right"><div className="pc-clock"><span>{dateText}</span><strong>{timeLabel(now)}</strong></div>{!embedded && <div className="pc-maintenance">{onRefresh && <button type="button" onClick={onRefresh} aria-label="Produktionsdaten neu laden" title="Neu laden"><RefreshCw aria-hidden="true" /></button>}<button type="button" onClick={fullscreen} aria-label="Vollbild umschalten" title="Vollbild"><Maximize aria-hidden="true" /></button>{onExit && <button type="button" onClick={onExit} aria-label="Bildschirmansicht verlassen" title="Zurück"><ArrowLeft aria-hidden="true" /></button>}</div>}</div>
     </header>
 
     <div className="pc-summary" aria-label="Aktueller Auftragsüberblick"><div><strong>{activeProjectCount}</strong><span>offene Aufträge</span></div><div><strong>{runningCount}</strong><span>Arbeitsschritte laufen</span></div><div className={urgent.length ? 'pc-summary-attention' : ''}><strong>{urgent.length}</strong><span>dringende Punkte</span></div><div><strong>{unplannedCount}</strong><span>noch ungeplant</span>{lateCount > 0 && <small>{lateCount} überfällig</small>}</div></div>
 
-    {visibleIssues.length > 0 && <section className="pc-alerts" aria-label={`${urgent.length} dringende offene Punkte`}><div className="pc-alerts-label"><AlertTriangle aria-hidden="true" /><strong>Heute klären</strong>{alertPages > 1 && <span>Seite {alertPage + 1} / {alertPages}</span>}</div><div className="pc-alert-items" data-count={visibleIssues.length}>{visibleIssues.map(issue => <article key={issue.id} className={`pc-alert pc-alert--${issue.severity}`}><strong>{issue.title}</strong><p>{projectsById.get(String(issue.project_id))?.projekt || 'Betrieblicher Hinweis'}{issue.stage ? ` · ${PHASE_LABELS[issue.stage] || issue.stage}` : ''}</p><span>{issue.owner || 'Verantwortung offen'} · {issueDeadline(issue.due_at, today)}</span></article>)}</div></section>}
+    {visibleIssues.length > 0 && <section className={`pc-alerts ${urgent.length ? '' : 'pc-alerts--info'}`} aria-label={`${openIssues.length} offene Punkte, davon ${urgent.length} dringend`}><div className="pc-alerts-label"><AlertTriangle aria-hidden="true" /><strong>{urgent.length ? 'Heute klären' : 'Offene Punkte'}</strong><span>{openIssues.length} offen{alertPages > 1 && ` · ${alertPage + 1} / ${alertPages}`}</span></div><div className="pc-alert-items" data-count={visibleIssues.length}>{visibleIssues.map(issue => <article key={issue.id} className={`pc-alert pc-alert--${issue.severity}`}><strong title={issue.title}>{issue.title}</strong><p>{projectsById.get(String(issue.project_id))?.projekt || 'Betrieblicher Hinweis'}{issue.stage ? ` · ${PHASE_LABELS[issue.stage] || issue.stage}` : ''}</p><span>{issue.owner || 'Verantwortung offen'} · {issueDeadline(issue.due_at, today)}</span></article>)}</div></section>}
 
     {(error || !online || stale || screenNotice) && <div className={`pc-data-notice ${!online || error ? 'is-error' : ''}`} role="status">{(!online || error) && <CloudOff aria-hidden="true" />}<span>{screenNotice || (!online ? 'Offline. Die zuletzt geladenen Daten bleiben sichtbar.' : error || 'Die letzte erfolgreiche Aktualisierung liegt länger als zwei Minuten zurück.')}</span></div>}
 
     <div className="pc-content">
       {!fullPresentation && <div className="pc-production-column">
         <section className="pc-orders" aria-labelledby="pc-orders-heading"><div className="pc-panel-heading"><h2 id="pc-orders-heading">Jetzt &amp; als Nächstes</h2><span>{rows.length ? `${orderPage * rowLimit + 1}–${Math.min((orderPage + 1) * rowLimit, rows.length)} von ${rows.length} Aufträgen / Losen` : 'Offene Aufträge'}{rowPages > 1 && ` · Seite ${orderPage + 1} / ${rowPages}`}</span></div><div className="pc-order-columns" aria-hidden="true"><span>Auftrag / Fertigungslos</span><span>Arbeitsschritt &amp; Freigabe</span><span>Termin</span></div><div className="pc-order-list" ref={orderListRef}>{visibleRows.map(row => <OrderRow key={row.id} row={row} />)}{!rows.length && <div className="pc-orders-empty"><ShieldCheck aria-hidden="true" /><strong>{updated ? 'Keine offenen Aufträge vorhanden' : 'Auftragsdaten werden geladen'}</strong><p>{updated ? 'Neue Aufträge erscheinen nach dem Anlegen im Portal.' : 'Der letzte Datenstand wird nach erfolgreicher Verbindung angezeigt.'}</p></div>}</div><div className="pc-orders-footer"><span>{rowPages > 1 ? `Seitenwechsel alle ${ROW_PAGE_SECONDS} Sekunden` : 'Alle offenen Aufträge berücksichtigt'}</span><span>Rückmeldungen am Tablet</span></div></section>
-        <section className="pc-planning" aria-labelledby="pc-planning-heading"><div className="pc-panel-heading"><h2 id="pc-planning-heading">Die nächsten vier Wochen</h2><span>Fertigung · Lieferung · Montage</span></div><div className="pc-week-grid">{weeks.map(week => <WeekCard key={week.start} week={week} page={weekPage} today={today} />)}</div></section>
       </div>}
       <InfoPresentation pages={pages} presentation={presentation} runs={snapshot.checklist_runs} today={today} />
     </div>
 
+    {!fullPresentation && <section className="pc-planning" aria-labelledby="pc-planning-heading"><div className="pc-panel-heading"><h2 id="pc-planning-heading">Wochenplanung · KW {weeks[0]?.number}–{weeks.at(-1)?.number}</h2><span>12 Wochen Vorschau · Ansicht {weekWindow + 1} / {Math.ceil(allWeeks.length / 4)}{weekView.count > 1 && ` · Seite ${weekPage + 1} / ${weekView.count}`} · Wechsel alle {WEEK_WINDOW_SECONDS} s</span></div><div className="pc-week-grid">{weeks.map(week => <WeekCard key={week.start} week={week} page={weekPage} today={today} />)}</div></section>}
+
     <footer className="pc-footer"><span className={`pc-connection ${!online || error || stale ? 'is-stale' : updated ? 'is-current' : ''}`}><span aria-hidden="true" />{connectionText}</span><span><Clock3 aria-hidden="true" />Datenstand: {updated ? `${dayLabel(updated, true)} · ${timeLabel(updated)}` : 'noch nicht verfügbar'}</span><span>Bildschirm · reine Anzeige</span></footer>
-  </main>
+  </main></div>
 }

@@ -674,7 +674,17 @@ export default function App({aufmassWindow=false}) {
     return true
   }
 
-  const openScreen = () => { window.location.hash = PUBLIC_SCREEN_HASH; setTab('screen') }
+  const openScreen = () => {
+    const url = new URL(window.location.href)
+    url.hash = PUBLIC_SCREEN_HASH
+    const screen = window.open(url.href, 'gnannt-production-screen')
+    if (screen) screen.focus()
+    else {
+      const notice = 'Der Browser hat die TV-Ansicht blockiert. Bitte das Öffnen eines neuen Tabs erlauben und erneut auf Screen klicken.'
+      setError(notice)
+      setLoginError(notice)
+    }
+  }
   const openBoard = () => { window.location.hash = '#buero'; setTab('planung') }
   const full = async () => { try { if (!document.fullscreenElement) await document.documentElement.requestFullscreen(); else await document.exitFullscreen() } catch {} }
 

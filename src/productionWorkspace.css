@@ -23,6 +23,17 @@
 .production-workspace .pw-tabs>button{display:flex;align-items:center;justify-content:center;gap:8px;min-height:49px;padding:11px 16px;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--pw-sub);font-size:16px;font-weight:650}
 .production-workspace .pw-tabs>button.selected{background:var(--pw-ink);color:#fff}
 .production-workspace .pw-tabs>button>span{font-size:12px;border-radius:12px;padding:1px 7px;background:#e8eff5;color:var(--pw-ink)}
+.production-workspace.pw-overview-active .pw-header{align-items:center;margin-bottom:16px}
+.production-workspace.pw-overview-active .pw-header>div>p{margin-bottom:3px}
+.production-workspace.pw-overview-active .pw-header h2{font-size:25px}
+.production-workspace.pw-overview-active .pw-header>div>span{margin-top:4px}
+.production-workspace .pw-overview{min-width:0}
+.production-workspace .pw-overview-display{width:100%;margin:0 auto;border-radius:12px;overflow:hidden;background:#0c1522;border:1px solid #2a4057}
+.production-workspace .pw-overview-caption{display:flex;justify-content:space-between;gap:7px 20px;flex-wrap:wrap;margin:11px 0;color:var(--pw-sub);font-size:14px;line-height:1.5}
+.production-workspace .pw-screen-help{border:1px solid var(--pw-line);border-radius:9px;background:#fff;margin-top:14px;padding:0 16px;font-size:14px}
+.production-workspace .pw-screen-help>summary{cursor:pointer;min-height:48px;display:list-item;align-content:center;padding:12px 0;font-weight:650;color:var(--pw-ink)}
+.production-workspace .pw-screen-help>p{color:var(--pw-sub);line-height:1.6;margin:0 0 12px;max-width:1000px}
+.production-workspace .pw-screen-help>.pw-button{margin:0 0 16px}
 .production-workspace .pw-error,.production-workspace .pw-offline,.production-workspace .pw-success{padding:14px 16px;border-radius:9px;margin:12px 0 18px;font-size:15px;overflow-wrap:anywhere}
 .production-workspace .pw-error{background:var(--pw-red-bg);color:var(--pw-red);border:1px solid #e8c1bc}
 .production-workspace .pw-offline{background:var(--pw-amber-bg);color:var(--pw-amber);border:1px solid #ead8af}
