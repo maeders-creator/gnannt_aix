@@ -1,0 +1,113 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { build } from 'esbuild'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import React from 'react'
+import Renderer, { act } from 'react-test-renderer'
+import { berlinToday } from '../src/productionModel.mjs'
+
+const directory = mkdtempSync(path.resolve('tests/.production-screen-'))
+const compiled = await build({ entryPoints: ['src/ProductionScreen.jsx'], bundle: true, write: false, format: 'cjs', platform: 'node', jsx: 'automatic', external: ['react', 'react/jsx-runtime'], loader: { '.css': 'empty' } })
+const filename = path.join(directory, 'screen.cjs')
+writeFileSync(filename, compiled.outputFiles[0].text)
+const { default: Screen, presentationPages } = createRequire(import.meta.url)(filename)
+process.on('exit', () => rmSync(directory, { recursive: true, force: true }))
+const text = node => (typeof node === 'string' ? node : node?.children?.map(text).join(' ') || '').replace(/\s+/g, ' ')
+
+function environment() {
+  globalThis.window = { innerWidth: 1920, innerHeight: 1080, addEventListener() {}, removeEventListener() {} }
+  globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {}, documentElement: {} }
+}
+
+const baseSnapshot = () => ({
+  projects: [
+    { id: 1, projekt: 'Alter offener Auftrag', status: 'AUFMASS', termin: '2000-01-03', lead: 'Testperson' },
+    { id: 2, projekt: 'Auftrag ohne Termin', status: 'KONSTRUKTION', termin: null },
+    { id: 3, projekt: 'Bereits erledigter Auftrag', status: 'ERLEDIGT' }
+  ],
+  jobs: [], issues: [], slides: [], checklist_runs: [], settings: { presentation: { mode: 'split', paused: true }, holidays: [] }
+})
+
+test('screen keeps old and undated open orders visible and never offers project mutations', async t => {
+  environment()
+  let view
+  t.after(async () => { if (view) await act(async () => view.unmount()) })
+  await act(async () => { view = Renderer.create(React.createElement(Screen, { snapshot: baseSnapshot(), lastUpdated: new Date() })) })
+  const contents = text(view.root)
+  assert.match(contents, /Alter offener Auftrag/)
+  assert.match(contents, /Auftrag ohne Termin/)
+  assert.doesNotMatch(contents, /Bereits erledigter Auftrag/)
+  assert.match(contents, /Bestandstermin/)
+  assert.match(contents, /Noch ungeplant/)
+  assert.match(contents, /Fertigungsplanung noch offen/)
+  assert.match(contents, /Noch keine aktuellen Informationen/)
+  assert.equal(view.root.findAllByType('input').length, 0)
+  assert.equal(view.root.findAllByType('button').some(button => /starten|fertigmelden|speichern|erledigen/i.test(text(button))), false)
+  await act(async () => view.unmount())
+})
+
+test('presentation mode preserves critical issues and offline data status', async t => {
+  environment()
+  const snapshot = baseSnapshot()
+  snapshot.settings.presentation.mode = 'full'
+  snapshot.issues = [{ id: 'issue-1', project_id: 1, title: 'Glaslieferung fehlt', stage: 'glazing', severity: 'blocked', state: 'open', owner: 'Testperson', due_at: null }]
+  snapshot.slides = [{ id: 'slide-1', type: 'text', title: 'Aktueller Betriebshinweis', body: 'Dieser Hinweis ist für die Werkstatt bestimmt.', enabled: true, revision: 1 }]
+  let view
+  t.after(async () => { if (view) await act(async () => view.unmount()) })
+  await act(async () => { view = Renderer.create(React.createElement(Screen, { snapshot, lastUpdated: new Date(), online: false })) })
+  const contents = text(view.root)
+  assert.match(contents, /Glaslieferung fehlt/)
+  assert.match(contents, /Verglasung/)
+  assert.match(contents, /Aktueller Betriebshinweis/)
+  assert.match(contents, /Offline/)
+  assert.match(contents, /Datenstand:/)
+  assert.equal(view.root.findAllByProps({ className: 'pc-orders' }).length, 0)
+  await act(async () => view.unmount())
+})
+
+test('expired information stays hidden and checklist confirmation requires current day and content revision', async t => {
+  environment()
+  const snapshot = baseSnapshot()
+  snapshot.slides = [
+    { id: 'expired', title: 'Abgelaufene Information', type: 'text', enabled: true, valid_until: '2000-01-01', position: 0 },
+    { id: 'checklist', title: 'Aktuelle Kontrolle', type: 'checklist', enabled: true, revision: 2, position: 1, items: [{ id: 'a', text: 'Tatsächlicher Kontrollpunkt' }] }
+  ]
+  snapshot.checklist_runs = [{ slide_id: 'checklist', day: berlinToday(), slide_revision: 1, checks: { a: { done: true, by: 'Testperson' } } }]
+  let view
+  t.after(async () => { if (view) await act(async () => view.unmount()) })
+  await act(async () => { view = Renderer.create(React.createElement(Screen, { snapshot, lastUpdated: new Date() })) })
+  assert.doesNotMatch(text(view.root), /Abgelaufene Information/)
+  assert.match(text(view.root), /Heute: 0 von 1 bestätigt/)
+  const updated = { ...snapshot, checklist_runs: [{ ...snapshot.checklist_runs[0], slide_revision: 2 }] }
+  await act(async () => view.update(React.createElement(Screen, { snapshot: updated, lastUpdated: new Date() })))
+  assert.match(text(view.root), /Heute: 1 von 1 bestätigt/)
+  assert.match(text(view.root), /Bestätigt\s*:\s*Testperson/)
+  const old = { ...updated, checklist_runs: [{ ...updated.checklist_runs[0], day: '2000-01-01' }] }
+  await act(async () => view.update(React.createElement(Screen, { snapshot: old, lastUpdated: new Date() })))
+  assert.match(text(view.root), /Heute: 0 von 1 bestätigt/)
+  await act(async () => view.unmount())
+})
+
+test('long information and checklist items are paged without losing content', () => {
+  const body = Array.from({ length: 130 }, (_, i) => `Abschnitt${i}`).join(' ')
+  const items = Array.from({ length: 11 }, (_, i) => ({ id: `point-${i}`, text: `Kontrollpunkt ${i}` }))
+  const pages = presentationPages([{ id: 'long', type: 'checklist', body, items }])
+  assert.equal(pages.map(page => page.body).filter(Boolean).join(' '), body)
+  assert.deepEqual(pages.flatMap(page => page.items).map(item => item.id), items.map(item => item.id))
+  assert.ok(pages.every(page => page.items.length <= 4))
+  assert.ok(pages.length > 3)
+})
+
+test('one lengthy instruction receives several readable pages without losing its confirmation identity', () => {
+  const text = Array.from({ length: 60 }, (_, i) => `Punkt${i}`).join(' ')
+  const detail = Array.from({ length: 55 }, (_, i) => `Detail${i}`).join(' ')
+  const pages = presentationPages([{ id: 'detailed', type: 'checklist', title: 'Ausführliche Kontrolle', items: [{ id: 'same-check', text, detail, owner: 'Zuständige Person' }] }])
+  const fragments = pages.flatMap(page => page.items)
+  assert.ok(pages.length > 3)
+  assert.equal(fragments.map(item => item.text).filter(Boolean).join(' '), text)
+  assert.equal(fragments.map(item => item.detail).filter(Boolean).join(' '), detail)
+  assert.ok(fragments.every(item => item.id === 'same-check' && item.owner === 'Zuständige Person'))
+  assert.ok(pages.every(page => page.items.length === 1))
+})
