@@ -21,6 +21,13 @@ function dayLabel(value, year = false) {
   return date.toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', ...(year ? { year: 'numeric' } : {}) })
 }
 
+function dayRangeLabel(start, end) {
+  if (!start || !end || start === end) return dayLabel(start || end)
+  if (start.slice(0, 7) === end.slice(0, 7)) return `${start.slice(8, 10)}.–${dayLabel(end)}`
+  const acrossYears = start.slice(0, 4) !== end.slice(0, 4)
+  return `${dayLabel(start, acrossYears)}–${dayLabel(end, acrossYears)}`
+}
+
 function timeLabel(value) {
   const date = safeDate(value)
   return date ? date.toLocaleTimeString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' }) : ''
@@ -208,12 +215,16 @@ function OrderRow({ row }) {
   const quantityKnown = row.quantity !== null && row.quantity !== undefined && Number.isFinite(quantity) && quantity > 0
   const completed = Number(row.completedQuantity)
   const completedKnown = row.completedQuantity !== null && row.completedQuantity !== undefined && Number.isFinite(completed)
-  const legacyOnly = !row.plannedEnd && row.legacyDate
+  const hasAssembly = Boolean(row.assemblyStart || row.assemblyEnd)
+  const showAssembly = hasAssembly && (row.workflowType === 'service' || !row.plannedEnd)
+  const assemblyRange = row.assemblyStart && row.assemblyEnd && row.assemblyStart !== row.assemblyEnd
+  const date = showAssembly ? dayRangeLabel(row.assemblyStart, row.assemblyEnd) : dayLabel(row.plannedEnd || row.deliveryDate || row.legacyDate)
+  const dateLabel = showAssembly ? (assemblyRange ? 'Montagefenster' : 'Montage') : row.plannedEnd ? 'Werkstatt fertig' : row.deliveryDate ? 'Lieferung' : row.legacyDate ? 'Bestandstermin' : 'Noch ungeplant'
 
   return <div className={`pc-order pc-order--${row.urgency || 'unknown'}`}>
     <div className="pc-order-name"><strong>{row.title || 'Auftrag ohne Bezeichnung'}</strong>{row.subtitle && <span>{row.subtitle}</span>}<small>{[WORKFLOW_LABELS[row.workflowType], row.owner || 'Verantwortung offen'].filter(Boolean).join(' · ')}</small>{row.project?.status === 'ERLEDIGT' && <small className="pc-order-reopened">Auftrag abgeschlossen · Fertigung / Punkt noch offen</small>}</div>
     <div className="pc-order-progress"><span className={`pc-phase pc-phase--${row.urgency === 'blocked' ? 'blocked' : row.workState || 'waiting'}`}>{row.phaseLabel || 'Arbeitsschritt offen'}</span><span className="pc-order-state">{row.urgency === 'blocked' ? 'Blockiert' : WORK_STATES[row.workState] || 'Status offen'}{quantityKnown ? ` · ${completedKnown ? completed : '—'} / ${quantity}` : ''}</span><small>{firstIssue?.title || row.readinessLabel || 'Freigaben noch nicht geprüft'}</small></div>
-    <div className="pc-order-date"><strong>{row.plannedEnd ? dayLabel(row.plannedEnd) : legacyOnly ? dayLabel(row.legacyDate) : 'Offen'}</strong><span>{row.plannedEnd ? 'Werkstatt fertig' : legacyOnly ? 'Bestandstermin' : 'Noch ungeplant'}</span>{row.urgency === 'overdue' ? <b>Überfällig</b> : row.urgency === 'risk' || row.urgency === 'blocked' ? <b>Klärung nötig</b> : null}</div>
+    <div className="pc-order-date"><strong>{date}</strong><span>{dateLabel}</span>{row.urgency === 'overdue' ? <b>Überfällig</b> : row.urgency === 'risk' || row.urgency === 'blocked' ? <b>Klärung nötig</b> : null}</div>
   </div>
 }
 

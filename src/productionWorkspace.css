@@ -175,6 +175,8 @@
 .production-workspace .pw-week-plan>summary::after{content:'+';font-size:23px;font-weight:400;margin-left:auto;color:var(--pw-blue)}
 .production-workspace .pw-week-plan[open]>summary::after{content:'−'}
 .production-workspace .pw-week-plan>summary>small{font-size:12px;font-weight:400;color:var(--pw-sub)}
+.production-workspace .pw-week-navigation{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 16px 16px}
+.production-workspace .pw-week-navigation>span{font-size:13px;color:var(--pw-sub);margin-left:auto}
 .production-workspace .pw-week-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:0 16px 18px}
 .production-workspace .pw-week{border-top:3px solid #ccdae5;padding-top:11px;min-width:0}
 .production-workspace .pw-week:first-child{border-top-color:var(--pw-blue)}

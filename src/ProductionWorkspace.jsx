@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CalendarDays, Check, CheckSquare, ClipboardList, Copy, FileText, Monitor, Pause, Play, Plus, RefreshCw, Search, Settings, Upload, X } from 'lucide-react'
-import { PHASE_LABELS, WORKFLOW_PHASES, READINESS_LABELS, berlinToday, dateOnly } from './productionModel.mjs'
+import { PHASE_LABELS, WORKFLOW_PHASES, READINESS_LABELS, berlinToday, dateOnly, isJobUnplanned } from './productionModel.mjs'
 import './productionWorkspace.css'
 
 const WORKFLOWS = { inhouse: 'Eigenfertigung', purchase: 'Zukauf', service: 'Service / Montage' }
@@ -58,6 +58,15 @@ function settingsValues(settings) {
 function projectName(project) { return project?.projekt || 'Auftrag ohne Bezeichnung' }
 function jobLabel(job, project) { return job?.title && job.title !== projectName(project) ? projectName(project) + ' · ' + job.title : projectName(project) }
 function issueBlocks(issue, job) { return issue.state === 'open' && issue.severity === 'blocked' && (!issue.job_id || issue.job_id === job?.id) && (!issue.stage || issue.stage === job?.phase) }
+function rowSortDate({ job, project }) { return (job?.workflow_type === 'service' && (job.assembly_start || job.assembly_end)) || job?.planned_end || project.termin || '9999' }
+function rowScheduleLabel({ job, project }) {
+  if (job?.workflow_type === 'service' && (job.assembly_start || job.assembly_end)) {
+    if (!job.assembly_start) return 'Montage bis: ' + dateText(job.assembly_end).slice(0, 5)
+    if (!job.assembly_end) return 'Montage ab: ' + dateText(job.assembly_start).slice(0, 5)
+    return 'Montage: ' + dateText(job.assembly_start).slice(0, 5) + (job.assembly_end !== job.assembly_start ? ' – ' + dateText(job.assembly_end).slice(0, 5) : '')
+  }
+  return job?.planned_end ? 'Fertig: ' + dateText(job.planned_end).slice(0, 5) : project.termin ? 'Auftragstermin: ' + dateText(project.termin).slice(0, 5) : 'Termin offen'
+}
 
 function makeRows(snapshot) {
   const projects = array(snapshot.projects)
@@ -71,7 +80,7 @@ function makeRows(snapshot) {
     if (!own.length) rows.push({ key: 'project:' + project.id, project, job: null, issues: openIssues })
     else for (const job of own) rows.push({ key: job.id, project, job, issues: openIssues.filter(issue => !issue.job_id || issue.job_id === job.id) })
   }
-  return rows.sort((a, b) => Number(b.issues.some(issue => issueBlocks(issue, b.job))) - Number(a.issues.some(issue => issueBlocks(issue, a.job))) || (a.job?.planned_end || a.project.termin || '9999').localeCompare(b.job?.planned_end || b.project.termin || '9999') || projectName(a.project).localeCompare(projectName(b.project), 'de'))
+  return rows.sort((a, b) => Number(b.issues.some(issue => issueBlocks(issue, b.job))) - Number(a.issues.some(issue => issueBlocks(issue, a.job))) || rowSortDate(a).localeCompare(rowSortDate(b)) || projectName(a.project).localeCompare(projectName(b.project), 'de'))
 }
 
 function Field({ label, children, wide = false, hint }) {
@@ -257,11 +266,13 @@ function weekNumber(day) {
 }
 
 function WeekPlan({ snapshot, onSelect }) {
+  const [block, setBlock] = useState(0)
   const today = berlinToday()
-  const monday = new Date(today + 'T12:00:00Z'); monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7)
+  const monday = new Date(today + 'T12:00:00Z'); monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7 + block * 28)
+  const blockEnd = new Date(monday); blockEnd.setUTCDate(blockEnd.getUTCDate() + 27)
   const projects = array(snapshot.projects), jobs = array(snapshot.jobs)
   const holidays = settingsValues(snapshot.settings).holidays
-  return <details className="pw-week-plan"><summary><CalendarDays size={18}/><span>Vier-Wochen-Planung</span><small>Fertigung, Lieferung und Montage</small></summary><div className="pw-week-grid">{[0, 1, 2, 3].map(offset => {
+  return <details className="pw-week-plan"><summary><CalendarDays size={18}/><span>Vier-Wochen-Planung</span><small>Fertigung, Lieferung und Montage</small></summary><div className="pw-week-navigation" aria-label="Planungszeitraum"><button type="button" className="pw-button" onClick={() => setBlock(value => value - 1)} title="Vier Wochen zurück">Zurück</button><button type="button" className="pw-button" disabled={block === 0} onClick={() => setBlock(0)}>Aktuelle Wochen</button><button type="button" className="pw-button" onClick={() => setBlock(value => value + 1)} title="Vier Wochen weiter">Weiter</button><span aria-live="polite">{dateText(monday.toISOString())} – {dateText(blockEnd.toISOString())}</span></div><div className="pw-week-grid">{[0, 1, 2, 3].map(offset => {
     const startDate = new Date(monday); startDate.setUTCDate(startDate.getUTCDate() + offset * 7)
     const endDate = new Date(startDate); endDate.setUTCDate(endDate.getUTCDate() + 6)
     const start = startDate.toISOString().slice(0, 10), end = endDate.toISOString().slice(0, 10)
@@ -271,11 +282,16 @@ function WeekPlan({ snapshot, onSelect }) {
       if (!project) continue
       if (job.work_state !== 'done' && (job.planned_start || job.planned_end) && (job.planned_start || job.planned_end) <= end && (job.planned_end || job.planned_start) >= start) events.push({ id: job.id + ':production', key: job.id, label: jobLabel(job, project), kind: job.workflow_type === 'purchase' ? 'Bereitstellung' : 'Fertigung', date: job.planned_end || job.planned_start })
       if (job.delivery_date && job.delivery_date >= start && job.delivery_date <= end) events.push({ id: job.id + ':delivery', key: job.id, label: jobLabel(job, project), kind: 'Lieferung', date: job.delivery_date })
-      if (job.assembly_start && job.assembly_start <= end && (job.assembly_end || job.assembly_start) >= start) events.push({ id: job.id + ':assembly', key: job.id, label: jobLabel(job, project), kind: 'Montage', date: job.assembly_start })
+      const assemblyStart = job.assembly_start || job.assembly_end
+      const assemblyEnd = job.assembly_end || job.assembly_start
+      if (assemblyStart && assemblyStart <= end && assemblyEnd >= start) {
+        const period = assemblyStart !== assemblyEnd ? dateText(assemblyStart).slice(0, 5) + ' – ' + dateText(assemblyEnd).slice(0, 5) : (job.assembly_start ? (job.assembly_end ? '' : 'ab ') : 'bis ') + dateText(assemblyStart).slice(0, 5)
+        events.push({ id: job.id + ':assembly', key: job.id, label: jobLabel(job, project), kind: 'Montage', date: assemblyStart, dateLabel: period })
+      }
     }
     for (const project of projects) if (project.status !== 'ERLEDIGT' && !jobs.some(job => String(job.project_id) === String(project.id)) && project.termin && project.termin >= start && project.termin <= end) events.push({ id: 'legacy:' + project.id, key: 'project:' + project.id, label: projectName(project), kind: 'Bestehender Termin', date: project.termin })
     const closures = holidays.filter(holiday => dateOnly(holiday.start) <= end && dateOnly(holiday.end) >= start)
-    return <section className="pw-week" key={start}><h4>KW {weekNumber(start)} <small>{dateText(start).slice(0, 5)} – {dateText(end).slice(0, 5)}</small></h4>{closures.map((holiday, i) => <p className="pw-closure" key={i}><strong>{holiday.label}</strong><span>{String(holiday.start).includes('T') ? stampText(holiday.start) : dateText(holiday.start)} – {String(holiday.end).includes('T') ? stampText(holiday.end) : dateText(holiday.end)}</span></p>)}{events.length ? <ul>{events.sort((a, b) => a.date.localeCompare(b.date)).map(event => <li key={event.id}><button type="button" onClick={() => onSelect(event.key)}><span>{event.kind} · {dateText(event.date).slice(0, 5)}</span><strong>{event.label}</strong></button></li>)}</ul> : <p className="pw-muted">Noch keine Termine eingeplant.</p>}</section>
+    return <section className="pw-week" key={start}><h4>KW {weekNumber(start)} <small>{dateText(start).slice(0, 5)} – {dateText(end).slice(0, 5)}</small></h4>{closures.map((holiday, i) => <p className="pw-closure" key={i}><strong>{holiday.label}</strong><span>{String(holiday.start).includes('T') ? stampText(holiday.start) : dateText(holiday.start)} – {String(holiday.end).includes('T') ? stampText(holiday.end) : dateText(holiday.end)}</span></p>)}{events.length ? <ul>{events.sort((a, b) => a.date.localeCompare(b.date)).map(event => <li key={event.id}><button type="button" onClick={() => onSelect(event.key)}><span>{event.kind} · {event.dateLabel || dateText(event.date).slice(0, 5)}</span><strong>{event.label}</strong></button></li>)}</ul> : <p className="pw-muted">Noch keine Termine eingeplant.</p>}</section>
   })}</div></details>
 }
 
@@ -327,7 +343,7 @@ export default function ProductionWorkspace({ snapshot = {}, client, onRefresh =
   const owners = useMemo(() => [...new Set([actor.name, ...projects.flatMap(project => [project.lead, ...String(project.mitarbeiter || '').split(/[,;/&+]+/)]), ...jobs.map(job => job.owner), ...issues.map(issue => issue.owner)].filter(Boolean).map(name => name.trim()).filter(name => name && name !== 'Planer'))].sort((a, b) => a.localeCompare(b, 'de')), [snapshot])
   const shown = rows.filter(row => {
     if (search && ![row.project.projekt, row.project.kunde, row.project.ort, row.job?.title, row.job?.owner, row.project.lead].filter(Boolean).join(' ').toLowerCase().includes(search.toLowerCase().trim())) return false
-    if (filter === 'unplanned') return row.job?.work_state !== 'done' && (!row.job?.planned_start || !row.job?.planned_end)
+    if (filter === 'unplanned') return isJobUnplanned(row.job)
     if (filter === 'working') return row.job?.work_state === 'working'
     if (filter === 'blocked') return row.issues.some(issue => issueBlocks(issue, row.job))
     if (filter === 'ready') return row.job?.phase === 'ready' || row.job?.work_state === 'done'
@@ -375,7 +391,7 @@ export default function ProductionWorkspace({ snapshot = {}, client, onRefresh =
       <div className="pw-toolbar"><label className="pw-search"><Search size={18}/><input aria-label="Aufträge durchsuchen" value={search} onChange={event => setSearch(event.target.value)} placeholder="Auftrag, Kunde oder Verantwortlicher…"/></label><select aria-label="Fertigung filtern" value={filter} onChange={event => setFilter(event.target.value)}><option value="all">Alle offenen Aufträge</option><option value="working">In Arbeit</option><option value="unplanned">Noch einzuplanen</option><option value="blocked">Blockiert</option><option value="ready">Bereit / Los fertig</option></select><span>{shown.length} {shown.length === 1 ? 'Eintrag' : 'Einträge'}</span></div>
       <div className="pw-job-layout"><div className="pw-job-list" aria-label="Auftragsauswahl">{shown.length ? shown.map(row => {
         const blocked = row.issues.some(issue => issueBlocks(issue, row.job))
-        return <button key={row.key} className={'pw-job-card' + (selected?.key === row.key ? ' selected' : '')} type="button" aria-pressed={selected?.key === row.key} onClick={() => setSelectedKey(row.key)}><span className="pw-job-card-top"><strong>{projectName(row.project)}</strong><span className={'pw-pill ' + (blocked ? 'pw-danger' : row.job?.work_state === 'working' ? 'pw-running' : '')}>{blocked ? 'Blockiert' : row.job ? STATES[row.job.work_state] : 'Ungeplant'}</span></span>{row.project.status === 'ERLEDIGT' && <span className="pw-card-issues">Auftrag abgeschlossen · Fertigung/Punkt noch offen</span>}{row.job?.title && <span className="pw-lot-title">{row.job.title}</span>}<span>{row.job ? PHASE_LABELS[row.job.phase] || row.job.phase : 'Fertigungsplanung offen'}</span><span className="pw-job-card-meta"><span>{row.job?.owner || row.project.lead || 'Verantwortung offen'}</span><span>{row.job?.planned_end ? 'Fertig: ' + dateText(row.job.planned_end).slice(0, 5) : row.project.termin ? 'Auftragstermin: ' + dateText(row.project.termin).slice(0, 5) : 'Termin offen'}</span></span>{row.issues.length > 0 && <span className="pw-card-issues"><AlertTriangle size={14}/>{row.issues.length} offene {row.issues.length === 1 ? 'Frage' : 'Punkte'}</span>}</button>
+        return <button key={row.key} className={'pw-job-card' + (selected?.key === row.key ? ' selected' : '')} type="button" aria-pressed={selected?.key === row.key} onClick={() => setSelectedKey(row.key)}><span className="pw-job-card-top"><strong>{projectName(row.project)}</strong><span className={'pw-pill ' + (blocked ? 'pw-danger' : row.job?.work_state === 'working' ? 'pw-running' : '')}>{blocked ? 'Blockiert' : row.job ? STATES[row.job.work_state] : 'Ungeplant'}</span></span>{row.project.status === 'ERLEDIGT' && <span className="pw-card-issues">Auftrag abgeschlossen · Fertigung/Punkt noch offen</span>}{row.job?.title && <span className="pw-lot-title">{row.job.title}</span>}<span>{row.job ? PHASE_LABELS[row.job.phase] || row.job.phase : 'Fertigungsplanung offen'}</span><span className="pw-job-card-meta"><span>{row.job?.owner || row.project.lead || 'Verantwortung offen'}</span><span>{rowScheduleLabel(row)}</span></span>{row.issues.length > 0 && <span className="pw-card-issues"><AlertTriangle size={14}/>{row.issues.length} offene {row.issues.length === 1 ? 'Frage' : 'Punkte'}</span>}</button>
       }) : <div className="pw-empty"><h3>Keine Aufträge für diese Auswahl</h3><p>{rows.length ? 'Suche oder Filter anpassen.' : 'Offene Aufträge aus dem Portal erscheinen hier automatisch.'}</p>{rows.length > 0 && <button className="pw-button" type="button" onClick={() => { setSearch(''); setFilter('all') }}>Alle Aufträge anzeigen</button>}</div>}</div>{selected ? <JobDetail key={selected.key} row={selected} busy={busy} online={online} planner={planner} canWrite={canWrite} onAction={jobAction} onEdit={() => { setJobEditor({ value: selected.job, project: selected.project }); setError('') }} onAddLot={() => { setJobEditor({ value: null, project: selected.project }); setError('') }} onProblem={() => newIssue(selected)} onOpenProject={onOpenProject}/> : <div className="pw-empty pw-select-hint"><ClipboardList size={30}/><p>Einen Auftrag auswählen, um den nächsten Schritt zu bearbeiten.</p></div>}</div>
     </>}
 

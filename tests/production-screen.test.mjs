@@ -48,6 +48,38 @@ test('screen keeps old and undated open orders visible and never offers project 
   await act(async () => view.unmount())
 })
 
+test('service orders show their assembly window first and other orders use the available date in priority order', async t => {
+  environment()
+  const snapshot = {
+    ...baseSnapshot(),
+    projects: [{ id: 1, projekt: 'Beispielauftrag Montage', status: 'MONTAGE', termin: '2026-12-08' }],
+    jobs: [{ id: 'example-installation', project_id: 1, title: 'Fenstermontage · KW 51 (Tag noch offen)', workflow_type: 'service', phase: 'installation', work_state: 'waiting', planned_start: null, planned_end: null, assembly_start: '2026-12-14', assembly_end: '2026-12-20', delivery_date: '2026-12-11' }]
+  }
+  let view
+  t.after(async () => { if (view) await act(async () => view.unmount()) })
+  await act(async () => { view = Renderer.create(React.createElement(Screen, { snapshot, lastUpdated: new Date() })) })
+  const dateText = () => text(view.root.findByProps({ className: 'pc-order-date' }))
+  assert.match(dateText(), /14\.–20\.12\. Montagefenster/)
+  assert.doesNotMatch(dateText(), /Offen|Bestandstermin|08\.12\./)
+  const update = async patch => {
+    snapshot.jobs = [{ ...snapshot.jobs[0], ...patch }]
+    await act(async () => view.update(React.createElement(Screen, { snapshot: { ...snapshot }, lastUpdated: new Date() })))
+  }
+  await update({ planned_end: '2026-12-10' })
+  assert.match(dateText(), /14\.–20\.12\. Montagefenster/)
+  await update({ workflow_type: 'inhouse' })
+  assert.match(dateText(), /10\.12\. Werkstatt fertig/)
+  await update({ planned_end: null })
+  assert.match(dateText(), /14\.–20\.12\. Montagefenster/)
+  await update({ assembly_end: '2026-12-14' })
+  assert.match(dateText(), /14\.12\. Montage/)
+  assert.doesNotMatch(dateText(), /Montagefenster/)
+  await update({ assembly_start: null, assembly_end: null })
+  assert.match(dateText(), /11\.12\. Lieferung/)
+  await update({ delivery_date: null })
+  assert.match(dateText(), /08\.12\. Bestandstermin/)
+})
+
 test('presentation mode preserves critical issues and offline data status', async t => {
   environment()
   const snapshot = baseSnapshot()

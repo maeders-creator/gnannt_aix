@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { getProductionRows, getProductionWeeks, activeSlides, berlinToday } from '../src/productionModel.mjs'
+import { getProductionRows, getProductionWeeks, activeSlides, berlinToday, isJobUnplanned } from '../src/productionModel.mjs'
 import { createProductionClient } from '../src/productionClient.mjs'
 
 const now = new Date('2026-12-08T11:00:00Z')
@@ -47,6 +47,23 @@ test('a manually closed parent cannot hide unfinished production or an open issu
   issue.state='resolved'
   assert.equal(getProductionRows({projects:[project],issues:[issue]},now).length,0)
   assert.equal(project.status,'ERLEDIGT')
+})
+test('a service installation window is scheduled without inventing production dates or effort', () => {
+  const project={id:10,projekt:'Montageauftrag',status:'MONTAGE',termin:null}
+  const job={id:'assembly-window',project_id:10,title:'KW 51, Tag offen',workflow_type:'service',phase:'installation',work_state:'waiting',assembly_start:'2026-12-14',assembly_end:'2026-12-20',planned_start:null,planned_end:null,planned_hours:null}
+  assert.equal(isJobUnplanned(job),false)
+  assert.equal(isJobUnplanned({...job,assembly_start:null,assembly_end:null}),true)
+  assert.equal(isJobUnplanned({...job,workflow_type:'inhouse'}),true)
+  const row=getProductionRows({projects:[project],jobs:[job]},now)[0]
+  assert.equal(row.unplanned,false)
+  assert.notEqual(row.urgency,'overdue')
+  const weeks=getProductionWeeks({projects:[project],jobs:[job]},now)
+  const week51=weeks.find(week=>week.number===51)
+  assert.equal(week51.start,'2026-12-14')
+  assert.equal(week51.end,'2026-12-20')
+  assert.deepEqual(week51.items.map(item=>item.type),['assembly'])
+  assert.equal(week51.items[0].hours,null)
+  assert.equal(getProductionRows({projects:[project],jobs:[job]},new Date('2026-12-21T11:00:00Z'))[0].urgency,'overdue')
 })
 test('production ranges span weeks, legacy dates remain labelled, and ISO week 53 is correct', () => {
   const jobs=[{id:'lot1',project_id:1,phase:'cutting',work_state:'waiting',planned_start:'2026-12-11',planned_end:'2026-12-16'}]

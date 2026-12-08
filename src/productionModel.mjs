@@ -38,6 +38,12 @@ export function readinessLabel(readiness) {
   if (states.some(state => ['ordered', 'confirmed'].includes(state))) return 'Material noch ausstehend'
   return 'Voraussetzungen geprüft'
 }
+export function isJobUnplanned(job) {
+  if (job?.work_state === 'done') return false
+  if (!job) return true
+  if (job.workflow_type === 'service') return !job.assembly_start && !job.assembly_end
+  return !job.planned_start || !job.planned_end
+}
 export function getProductionRows(snapshot = {}, now = new Date()) {
   const today = berlinToday(now)
   const rows = []
@@ -53,9 +59,10 @@ export function getProductionRows(snapshot = {}, now = new Date()) {
       const legacyDate = dateOnly(project.termin)
       const end = dateOnly(job?.planned_end)
       const isDone = job?.work_state === 'done'
-      const overdue = !isDone && ((end && end < today) || (!job && legacyDate && legacyDate < today))
+      const deadline = job?.workflow_type === 'service' ? dateOnly(job.assembly_end || job.assembly_start) : end
+      const overdue = !isDone && ((deadline && deadline < today) || (!job && legacyDate && legacyDate < today))
       const missingReadiness = !job || Object.keys(READINESS_LABELS).some(key => !['ready', 'na'].includes(job.readiness?.[key]))
-      const unplanned = !isDone && (!job || !job.planned_start || !job.planned_end)
+      const unplanned = isJobUnplanned(job)
       const risk = futureRisk || (job && Object.values(job.readiness || {}).includes('missing'))
       rows.push({
         id: job?.id || 'project-' + project.id, project, job,
@@ -72,7 +79,8 @@ export function getProductionRows(snapshot = {}, now = new Date()) {
     }
   }
   const ranks = { blocked: 0, overdue: 1, risk: 2, normal: 3, unknown: 4 }
-  return rows.sort((a, b) => ranks[a.urgency] - ranks[b.urgency] || (a.plannedEnd || a.legacyDate || '9999').localeCompare(b.plannedEnd || b.legacyDate || '9999') || a.title.localeCompare(b.title, 'de') || String(a.id).localeCompare(String(b.id)))
+  const sortDate = row => (row.workflowType === 'service' ? row.assemblyStart || row.assemblyEnd : null) || row.plannedEnd || row.deliveryDate || row.assemblyStart || row.legacyDate || '9999'
+  return rows.sort((a, b) => ranks[a.urgency] - ranks[b.urgency] || sortDate(a).localeCompare(sortDate(b)) || a.title.localeCompare(b.title, 'de') || String(a.id).localeCompare(String(b.id)))
 }
 export function activeSlides(slides, now = new Date()) {
   const today = berlinToday(now)
@@ -99,7 +107,7 @@ export function getProductionWeeks(snapshot = {}, now = new Date()) {
       if (row.job) {
         if (row.workState !== 'done') add(row, 'production', row.plannedStart || row.plannedEnd, row.plannedEnd || row.plannedStart)
         add(row, 'delivery', row.deliveryDate)
-        add(row, 'assembly', row.assemblyStart, row.assemblyEnd || row.assemblyStart)
+        add(row, 'assembly', row.assemblyStart || row.assemblyEnd, row.assemblyEnd || row.assemblyStart)
       } else add(row, 'legacy', row.legacyDate)
     })
     const holidays = array(snapshot.settings?.holidays).filter(holiday => dateOnly(holiday.start) <= end && dateOnly(holiday.end) >= start)

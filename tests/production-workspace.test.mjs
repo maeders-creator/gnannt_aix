@@ -57,6 +57,62 @@ test('completed projects stay visible only while a production lot or issue remai
   }
 })
 
+test('service jobs use the assembly window for card dates, order, and planning filters', async () => {
+  const projects = [
+    { ...project, id: 8, projekt: 'Beispielauftrag Montagezeitraum', termin: '2027-04-01' },
+    { ...project, id: 9, projekt: 'Beispielauftrag Eigenfertigung', termin: '2027-04-01' },
+    { ...project, id: 10, projekt: 'Beispielauftrag Montagefrist', termin: '2027-04-01' },
+    { ...project, id: 11, projekt: 'Beispielauftrag ohne Montageplanung', termin: '2027-04-01' },
+  ]
+  const jobs = [
+    { ...job, id: 'service-window', project_id: 8, workflow_type: 'service', phase: 'installation', planned_start: null, planned_end: null, assembly_start: '2026-12-14', assembly_end: '2026-12-20' },
+    { ...job, id: 'inhouse-planned', project_id: 9, planned_start: '2026-12-15', planned_end: '2026-12-16' },
+    { ...job, id: 'service-end-only', project_id: 10, workflow_type: 'service', phase: 'installation', planned_start: null, planned_end: null, assembly_start: null, assembly_end: '2026-12-20' },
+    { ...job, id: 'service-unplanned', project_id: 11, workflow_type: 'service', phase: 'installation', assembly_start: null, assembly_end: null },
+  ]
+  const view = await render({ ...base, projects, jobs }, { call: async () => { throw new Error('No write expected') } })
+  const cards = () => view.root.findAllByType('button').filter(node => node.props.className?.split(' ').includes('pw-job-card'))
+  assert.match(text(cards()[0]), /Beispielauftrag Montagezeitraum/)
+  assert.match(text(cards()[0]), /Montage: 14\.12 – 20\.12/)
+  assert.match(text(cards()[1]), /Beispielauftrag Eigenfertigung/)
+  assert.match(text(cards()[1]), /Fertig: 16\.12/)
+  assert.match(text(cards()[2]), /Montage bis: 20\.12/)
+  await enter(view.root.findByProps({ 'aria-label': 'Fertigung filtern' }), 'unplanned')
+  assert.equal(cards().length, 1)
+  assert.match(text(cards()[0]), /Beispielauftrag ohne Montageplanung/)
+  await act(async () => view.unmount())
+})
+
+test('four-week navigation crosses the year boundary to weeks 5 and 6 and shows full assembly windows', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-08T12:00:00Z') })
+  const projects = [{ ...project, projekt: 'Beispielauftrag Montagefenster' }, { ...project, id: 9, projekt: 'Beispielauftrag Montagefrist' }]
+  const service = { ...job, workflow_type: 'service', phase: 'installation', planned_start: null, planned_end: null, delivery_date: null }
+  const jobs = [
+    { ...service, assembly_start: '2027-02-01', assembly_end: '2027-02-07' },
+    { ...service, id: 'service-end-only', project_id: 9, assembly_start: null, assembly_end: '2027-02-14' },
+  ]
+  const view = await render({ ...base, projects, jobs }, { call: async () => { throw new Error('No write expected') } })
+  const plan = view.root.findByProps({ className: 'pw-week-plan' })
+  const weeks = () => plan.findAllByProps({ className: 'pw-week' })
+  assert.match(text(plan), /07\.12\.2026 – 03\.01\.2027/)
+  assert.match(text(weeks()[0].findByType('h4')), /^KW 50 /)
+  assert.equal(button(plan, 'Aktuelle Wochen').props.disabled, true)
+  await click(button(plan, 'Weiter'))
+  assert.match(text(plan), /04\.01\.2027 – 31\.01\.2027/)
+  assert.match(text(weeks()[0].findByType('h4')), /^KW 1 /)
+  await click(button(plan, 'Weiter'))
+  assert.match(text(weeks()[0].findByType('h4')), /^KW 5 /)
+  assert.match(text(weeks()[0]), /Montage · 01\.02 – 07\.02/)
+  assert.match(text(weeks()[1].findByType('h4')), /^KW 6 /)
+  assert.match(text(weeks()[1]), /Montage · bis 14\.02/)
+  await click(button(plan, 'Zurück'))
+  assert.match(text(weeks()[0].findByType('h4')), /^KW 1 /)
+  await click(button(plan, 'Aktuelle Wochen'))
+  assert.match(text(weeks()[0].findByType('h4')), /^KW 50 /)
+  assert.equal(button(plan, 'Aktuelle Wochen').props.disabled, true)
+  await act(async () => view.unmount())
+})
+
 test('staff actions update only the selected job and carry its revision; planning controls remain unavailable', async () => {
   const calls = []
   let refreshes = 0
